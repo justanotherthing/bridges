@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>RED ROCK | BRIDGE BUILDER</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #0b0b0b; font-family: 'Segoe UI', sans-serif; touch-action: none; user-select: none; }
+        canvas { display: block; }
+        
+        #ui-layer {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none;
+        }
+
+        .hud-top {
+            position: absolute; top: 20px; left: 0; width: 100%; text-align: center;
+            color: #888; font-size: 14px; text-transform: uppercase; letter-spacing: 2px;
+        }
+
+        #budget-bar-container {
+            position: absolute; top: 50px; left: 50%; transform: translateX(-50%);
+            width: 200px; height: 6px; background: #333; border-radius: 3px;
+        }
+        #budget-bar {
+            width: 100%; height: 100%; background: #00ffff; box-shadow: 0 0 10px #00ffff; transition: width 0.2s;
+        }
+        
+        #message-area {
+            position: absolute; top: 30%; width: 100%; text-align: center;
+            font-size: 2rem; font-weight: 900; color: white;
+            text-shadow: 0 0 20px black; display: none;
+            pointer-events: none;
+        }
+
+        .controls {
+            position: absolute; bottom: 30px; width: 100%;
+            display: flex; justify-content: center; gap: 20px; pointer-events: auto;
+        }
+
+        button {
+            background: rgba(0,0,0,0.8); border: 2px solid #444; color: white;
+            padding: 15px 30px; font-weight: bold; font-size: 1rem; text-transform: uppercase;
+            cursor: pointer; transition: all 0.2s; letter-spacing: 1px;
+            backdrop-filter: blur(5px);
+        }
+
+        button.primary { border-color: #00ff00; color: #00ff00; box-shadow: 0 0 15px rgba(0, 255, 0, 0.2); }
+        button.danger { border-color: #ff0000; color: #ff0000; }
+        button:active { transform: scale(0.95); }
+
+        #booking-btn {
+            display: none; position: absolute; bottom: 100px; left: 50%; transform: translateX(-50%);
+            background: #00ff00; color: black; border: none; padding: 20px 40px;
+            font-size: 1.2rem; box-shadow: 0 0 30px #00ff00; animation: pulse 1.5s infinite;
+            pointer-events: auto; z-index: 100;
+        }
+
+        @keyframes pulse { 0% { transform: translateX(-50%) scale(1); } 50% { transform: translateX(-50%) scale(1.05); } 100% { transform: translateX(-50%) scale(1); } }
+    </style>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <div class="hud-top">MATERIALS BUDGET</div>
+        <div id="budget-bar-container"><div id="budget-bar"></div></div>
+        <div id="message-area">BRIDGE STABLE</div>
+        
+        <button id="booking-btn" onclick="window.location.href='https://calendly.com'">STRATEGY PROVEN - BOOK NOW</button>
+
+        <div class="controls">
+            <button class="danger" onclick="resetBridge()">CLEAR</button>
+            <button class="primary" id="test-btn" onclick="toggleSim()">TEST STABILITY</button>
+        </div>
+    </div>
+    
+    <canvas id="c"></canvas>
+
+<script>
+    const canvas = document.getElementById('c');
+    const ctx = canvas.getContext('2d');
+    
+    // CONFIG
+    const GRAVITY = 0.5;
+    const FRICTION = 0.99;
+    const BOUNCE = 0.7;
+    const MAX_BUDGET = 1000; // Total length of beams allowed
+    
+    let width, height;
+    let mode = 'EDIT'; // EDIT, SIMULATE
+    let message = document.getElementById('message-area');
+    let budgetBar = document.getElementById('budget-bar');
+    
+    // PHYSICS OBJECTS
+    let points = [];
+    let sticks = [];
+    let vehicle = null; // The ball
+    
+    // INTERACTION
+    let draggingPoint = null;
+    let dragStartPoint = null;
+    let currentMouse = {x:0, y:0};
+    let isDragging = false;
+    
+    // SETUP
+    function resize() {
+        width = canvas.width = window.innerWidth;
+        height = canvas.height = window.innerHeight;
+        if(mode === 'EDIT') resetBridge();
+    }
+    window.addEventListener('resize', resize);
+    
+    // INPUT HANDLING
+    canvas.addEventListener('mousedown', handleStart);
+    canvas.addEventListener('touchstart', e => handleStart(e.touches[0]));
+    
+    canvas.addEventListener('mousemove', handleMove);
+    canvas.addEventListener('touchmove', e => { e.preventDefault(); handleMove(e.touches[0]); });
+    
+    canvas.addEventListener('mouseup', handleEnd);
+    canvas.addEventListener('touchend', handleEnd);
+
+    function handleStart(e) {
+        if(mode !== 'EDIT') return;
+        currentMouse.x = e.clientX; currentMouse.y = e.clientY;
+        
+        // Find nearest point
+        let nearest = findNearestPoint(e.clientX, e.clientY);
+        if(nearest && dist(nearest, currentMouse) < 30) {
+            dragStartPoint = nearest;
+            isDragging = true;
+        }
+    }
+
+    function handleMove(e) {
+        currentMouse.x = e.clientX; currentMouse.y = e.clientY;
+    }
+
+    function handleEnd() {
+        if(!isDragging) return;
+        isDragging = false;
+        
+        // Did we drop on another point?
+        let nearest = findNearestPoint(currentMouse.x, currentMouse.y);
+        
+        // Create new point if dropped in empty space (and within range)
+        if (!nearest) {
+            // Check max length constraint for creation
+            if(dist(dragStartPoint, currentMouse) < 150) {
+                let newP = { x: currentMouse.x, y: currentMouse.y, oldx: currentMouse.x, oldy: currentMouse.y, fixed: false };
+                points.push(newP);
+                nearest = newP;
+            }
+        }
+
+        // Create Stick
+        if (nearest && nearest !== dragStartPoint) {
+            // Don't duplicate sticks
+            let exists = sticks.some(s => (s.p0===dragStartPoint && s.p1===nearest) || (s.p0===nearest && s.p1===dragStartPoint));
+            if(!exists && getBudget() + dist(dragStartPoint, nearest) <= MAX_BUDGET) {
+                sticks.push({ p0: dragStartPoint, p1: nearest, length: dist(dragStartPoint, nearest) });
+            }
+        }
+        
+        dragStartPoint = null;
+        updateBudget();
+    }
+
+    function resetBridge() {
+        mode = 'EDIT';
+        document.getElementById('test-btn').innerText = "TEST STABILITY";
+        document.getElementById('booking-btn').style.display = 'none';
+        message.style.display = 'none';
+        points = [];
+        sticks = [];
+        vehicle = null;
+        
+        // Create Cliffs
+        const cliffY = height * 0.6;
+        const gap = Math.min(width * 0.4, 300); // Responsive gap
+        const leftEdge = (width - gap)/2;
+        const rightEdge = (width + gap)/2;
+
+        // Left Anchors
+        points.push({x: leftEdge-10, y: cliffY, oldx: leftEdge-10, oldy: cliffY, fixed: true});
+        points.push({x: leftEdge-60, y: cliffY, oldx: leftEdge-60, oldy: cliffY, fixed: true});
+        points.push({x: leftEdge-60, y: cliffY+50, oldx: leftEdge-60, oldy: cliffY+50, fixed: true});
+
+        // Right Anchors
+        points.push({x: rightEdge+10, y: cliffY, oldx: rightEdge+10, oldy: cliffY, fixed: true});
+        points.push({x: rightEdge+60, y: cliffY, oldx: rightEdge+60, oldy: cliffY, fixed: true});
+        points.push({x: rightEdge+60, y: cliffY+50, oldx: rightEdge+60, oldy: cliffY+50, fixed: true});
+        
+        updateBudget();
+    }
+
+    function toggleSim() {
+        if (mode === 'EDIT') {
+            mode = 'SIMULATE';
+            document.getElementById('test-btn').innerText = "STOP TEST";
+            // Spawn Vehicle (Heavy Ball)
+            let startP = points[0]; // Left Edge
+            vehicle = { 
+                x: startP.x, y: startP.y - 40, 
+                oldx: startP.x - 3, // Initial velocity
+                oldy: startP.y - 40, 
+                radius: 15 
+            };
+        } else {
+            resetBridge();
+        }
+    }
+
+    // --- PHYSICS ENGINE ---
+    function update() {
+        if (mode === 'SIMULATE') {
+            // 1. Points (Verlet)
+            points.forEach(p => {
+                if (!p.fixed) {
+                    let vx = (p.x - p.oldx) * FRICTION;
+                    let vy = (p.y - p.oldy) * FRICTION;
+                    p.oldx = p.x; p.oldy = p.y;
+                    p.x += vx; p.y += vy;
+                    p.y += GRAVITY; // Apply Gravity
+                }
+            });
+
+            // 2. Vehicle Physics
+            if(vehicle) {
+                let vx = (vehicle.x - vehicle.oldx) * FRICTION;
+                let vy = (vehicle.y - vehicle.oldy) * FRICTION;
+                vehicle.oldx = vehicle.x; vehicle.oldy = vehicle.y;
+                vehicle.x += vx; vehicle.y += vy;
+                vehicle.y += GRAVITY;
+
+                // Vehicle Collision with Lines (Simple)
+                // We find the closest stick and project vehicle onto it
+                let supported = false;
+                for(let s of sticks) {
+                    let d = distToSegment(vehicle, s.p0, s.p1);
+                    if(d.dist < vehicle.radius + 2) {
+                        // Collision response: Push out normal to line
+                        let nx = -(s.p1.y - s.p0.y);
+                        let ny = (s.p1.x - s.p0.x);
+                        let len = Math.sqrt(nx*nx + ny*ny);
+                        nx /= len; ny /= len;
+                        
+                        // Push vehicle out
+                        vehicle.x += nx * 0.5;
+                        vehicle.y += ny * 0.5;
+                        
+                        // Apply weight to bridge points
+                        if(!s.p0.fixed) s.p0.y += 0.5;
+                        if(!s.p1.fixed) s.p1.y += 0.5;
+                        
+                        supported = true;
+                    }
+                }
+                
+                // Win/Loss
+                if (vehicle.y > height) {
+                    message.innerText = "BRIDGE FAILED";
+                    message.style.color = "red";
+                    message.style.display = "block";
+                }
+                if (vehicle.x > points[3].x && vehicle.y < height) { // Reached right side
+                    message.innerText = "STRATEGY SUCCESSFUL";
+                    message.style.color = "#00ff00";
+                    message.style.display = "block";
+                    document.getElementById('booking-btn').style.display = 'block';
+                }
+            }
+        }
+
+        // 3. Stick Constraints (Iterate multiple times for stability)
+        for(let i=0; i<3; i++) {
+            sticks.forEach(s => {
+                let dx = s.p1.x - s.p0.x;
+                let dy = s.p1.y - s.p0.y;
+                let distance = Math.sqrt(dx*dx + dy*dy);
+                let diff = s.length - distance;
+                let percent = diff / distance / 2;
+                let offsetX = dx * percent;
+                let offsetY = dy * percent;
+
+                if (!s.p0.fixed) { s.p0.x -= offsetX; s.p0.y -= offsetY; }
+                if (!s.p1.fixed) { s.p1.x += offsetX; s.p1.y += offsetY; }
+            });
+        }
+        
+        // 4. Floor Constraint (for points)
+        /*points.forEach(p => {
+             if(p.y > height) { p.y = height; p.vx = 0; }
+        });*/
+
+        render();
+        requestAnimationFrame(update);
+    }
+
+    // --- RENDER ---
+    function render() {
+        // Clear
+        ctx.fillStyle = '#0b0b0b';
+        ctx.fillRect(0, 0, width, height);
+
+        // Draw Cliffs
+        ctx.fillStyle = '#222';
+        // Left
+        ctx.beginPath();
+        ctx.moveTo(0, height); ctx.lineTo(points[0].x, height); ctx.lineTo(points[0].x, points[0].y); ctx.lineTo(0, points[0].y);
+        ctx.fill();
+        // Right
+        ctx.beginPath();
+        ctx.moveTo(width, height); ctx.lineTo(points[3].x, height); ctx.lineTo(points[3].x, points[3].y); ctx.lineTo(width, points[3].y);
+        ctx.fill();
+
+        // Draw Guide Lines (Grid)
+        if(mode === 'EDIT') {
+            ctx.strokeStyle = '#222';
+            ctx.beginPath();
+            for(let i=0; i<width; i+=40) { ctx.moveTo(i,0); ctx.lineTo(i,height); }
+            for(let i=0; i<height; i+=40) { ctx.moveTo(0,i); ctx.lineTo(width,i); }
+            ctx.stroke();
+        }
+
+        // Draw Sticks
+        sticks.forEach(s => {
+            // Color based on tension (simulated)
+            let stress = Math.abs(dist(s.p0, s.p1) - s.length);
+            ctx.strokeStyle = (mode === 'SIMULATE' && stress > 2) ? `rgb(255, ${255-stress*10}, 0)` : '#00ffff';
+            ctx.lineWidth = 3;
+            ctx.beginPath(); ctx.moveTo(s.p0.x, s.p0.y); ctx.lineTo(s.p1.x, s.p1.y); ctx.stroke();
+            
+            // Draw Joints
+            ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(s.p0.x, s.p0.y, 3, 0, Math.PI*2); ctx.fill();
+            ctx.beginPath(); ctx.arc(s.p1.x, s.p1.y, 3, 0, Math.PI*2); ctx.fill();
+        });
+
+        // Draw Dragging Line
+        if(isDragging && dragStartPoint) {
+            ctx.strokeStyle = '#666'; ctx.setLineDash([5, 5]);
+            ctx.beginPath(); ctx.moveTo(dragStartPoint.x, dragStartPoint.y); ctx.lineTo(currentMouse.x, currentMouse.y); ctx.stroke();
+            ctx.setLineDash([]);
+        }
+
+        // Draw Vehicle
+        if(vehicle) {
+            ctx.shadowBlur = 20; ctx.shadowColor = '#ff0000';
+            ctx.fillStyle = '#ff0000';
+            ctx.beginPath(); ctx.arc(vehicle.x, vehicle.y, vehicle.radius, 0, Math.PI*2); ctx.fill();
+            ctx.shadowBlur = 0;
+        }
+    }
+
+    // UTILS
+    function dist(p1, p2) { return Math.sqrt((p1.x-p2.x)**2 + (p1.y-p2.y)**2); }
+    
+    function findNearestPoint(x, y) {
+        let nearest = null;
+        let minD = 1000;
+        points.forEach(p => {
+            let d = Math.hypot(p.x - x, p.y - y);
+            if(d < 30 && d < minD) { minD = d; nearest = p; }
+        });
+        return nearest;
+    }
+
+    function getBudget() {
+        return sticks.reduce((acc, s) => acc + s.length, 0);
+    }
+    
+    function updateBudget() {
+        let used = getBudget();
+        let pct = Math.min(100, (used / MAX_BUDGET) * 100);
+        budgetBar.style.width = pct + '%';
+        if(pct >= 100) budgetBar.style.backgroundColor = 'red';
+        else budgetBar.style.backgroundColor = '#00ffff';
+    }
+    
+    // Distance from point P to segment AB
+    function distToSegment(p, v, w) {
+        function sqr(x) { return x * x }
+        function dist2(v, w) { return sqr(v.x - w.x) + sqr(v.y - w.y) }
+        var l2 = dist2(v, w);
+        if (l2 == 0) return Math.sqrt(dist2(p, v));
+        var t = ((p.x - v.x) * (w.x - v.x) + (p.y - v.y) * (w.y - v.y)) / l2;
+        t = Math.max(0, Math.min(1, t));
+        var proj = { x: v.x + t * (w.x - v.x), y: v.y + t * (w.y - v.y) };
+        return { dist: Math.sqrt(dist2(p, proj)), proj: proj };
+    }
+
+    // INIT
+    resetBridge();
+    update();
+
+</script>
+</body>
+</html>
